@@ -2031,6 +2031,7 @@ const pos=(i,m=S.m)=>[(X(i)-Y(i))*32,(X(i)+Y(i)-7)*16-10*Number(m.z[i])]
 const display=i=>{let [x,y]=pos(i);return [ox+scale*x,oy+scale*y]}
 const order=cells.slice().sort((a,b)=>X(a)+Y(a)-X(b)-Y(b))
 function backdrop(){
+ skyKey=[innerWidth,innerHeight,S?.m.law].join('/')
  const h=432,w=Math.ceil(innerWidth/innerHeight*h);sky.width=w;sky.height=h;sky.style.filter=S?.m.law==='loop'?'hue-rotate(55deg)':S?.m.law==='mirror'?'hue-rotate(-47deg)':'none';c=sky.getContext('2d');rand=rng(7363)
  block(0,0,w,h,gradient(0,h,'#0d1029','#302756','#655597','#d585a8','#674e8f','#2b315f','#101c39'))
  for(let i=0;i<w*1.4;i++){
@@ -2170,9 +2171,22 @@ function obstacle(i){
  bush(-8,0,8,leaf)
  }}
 const faces=forms.map((f,i)=>portrait(i))
+let skyKey='',panFrame=null
+function dropPanFrame(){
+ if(panFrame)panFrame.bitmap.width=0
+ panFrame=null
+}
 function resize(){
  viewport=board.getBoundingClientRect();W=viewport.width;H=viewport.height;dpr=Math.min(devicePixelRatio||1,2)
- board.width=W*dpr;board.height=H*dpr;backdrop();position();dirty=true
+ if(!W||!H)return
+ const w=Math.round(W*dpr),h=Math.round(H*dpr),key=[innerWidth,innerHeight,S?.m.law].join('/')
+ const changed=board.width!==w||board.height!==h
+ // Assigning even the same dimensions erases a canvas. Repaint actual changes before presentation.
+ if(board.width!==w)board.width=w
+ if(board.height!==h)board.height=h
+ if(key!==skyKey){backdrop();skyKey=key}
+ dropPanFrame();position()
+ if(changed&&S)draw(performance.now())
 }
 function compact(){return innerWidth<=760&&innerHeight>520}
 function position(){if(!W||!H)return;
@@ -2181,14 +2195,18 @@ function position(){if(!W||!H)return;
  const small=H<435&&!phone
  const base=Math.min((wid-(phone?4:editing?5:Math.max(110,W*.23)))/531,(H-(phone?14:small?4:10))/390)
  scale=Math.max(.44,base)*zoom
- const boundX=Math.max(0,scale*275-wid*.29),boundY=Math.max(0,scale*210-H*.28)
+ const boundX=Math.max(0,scale*275-wid*.29),boundY=Math.max(Math.min(H*.26,scale*155),scale*210-H*.28)
  pan[0]=clamp(pan[0],-boundX,boundX);pan[1]=clamp(pan[1],-boundY,boundY)
- ox=Math.round(wid*.5+pan[0]+(!editing&&!phone?8:0));oy=Math.round(H*.5+scale*25+pan[1]);dirty=true
+ const snap=v=>Math.round(v*dpr)/dpr
+ ox=snap(wid*.5+pan[0]+(!editing&&!phone?8:0));oy=snap(H*.5+scale*25+pan[1]);dirty=true
 }
 function home(){pan=[0,0];zoom=1;position()}
 function hitTile(x,y){
  if(!editing&&!legend&&['move','strike','swap','skill'].includes(mode)){
- const hits=markers.filter(a=>Math.abs(x-a.x)<a.w&&y>a.y-a.h&&y<a.y+scale*5)
+ const hits=markers.filter(a=>{
+ const [cx,cy]=display(a.p)
+ return Math.abs(x-cx)<a.w&&y>cy-a.h&&y<cy+scale*5
+ })
  if(hits.length)return hits.at(-1).p
  }
  for(let i of order.slice().reverse()){
@@ -2199,10 +2217,33 @@ function hitTile(x,y){
 }
 function effect(list,lag=0){const now=performance.now()+(motion?lag:0);for(let [p,t,col] of list)fxList.push({p,t,col,born:now});dirty=true}
 function highlight(i,fill,line,w=1,r=30){diamond(...pos(i),r,fill,line,w)}
+// Keep idle artwork perfectly registered while dragging. Active actions still render live.
 function draw(ts){
  if(!S)return
+ const moving=drag?.panning&&!busy&&!view&&!tracks.length&&!bursts.length&&!vanishing.length&&!fxList.length
+ const w=Math.ceil(360*scale*dpr)*2,h=Math.ceil(280*scale*dpr)*2
+ if(moving&&w*h<=3000000){
+ const key=[scale,dpr,mode,S.sel,legend,showDanger,editing,focusTile].join('/')
+ if(!panFrame||panFrame.key!==key||panFrame.state!==S||panFrame.preview!==preview||boardDirty){
+ dropPanFrame()
+ const bitmap=makeCanvas(w,h)
+ renderScene(ts,bitmap.getContext('2d'),w/2-Math.round(ox*dpr),h/2-Math.round(oy*dpr))
+ panFrame={key,state:S,preview,bitmap}
+ }
+ pen.save()
+ pen.setTransform(1,0,0,1,0,0)
+ pen.globalCompositeOperation='copy'
+ pen.drawImage(panFrame.bitmap,Math.round(ox*dpr)-w/2,Math.round(oy*dpr)-h/2)
+ pen.restore()
+ c=pen;dirty=false;return
+ }
+ dropPanFrame()
+ renderScene(ts,pen)
+}
+function renderScene(ts,target,left=0,top=0){
  if(boardDirty)buildGround()
- c=pen;c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,W,H)
+ c=target;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,c.canvas.width,c.canvas.height)
+ c.setTransform(dpr,0,0,dpr,left,top)
  const t=motion?ts/1000:1
  c.save();c.translate(ox,oy);c.scale(scale,scale);c.imageSmoothingEnabled=false
  c.drawImage(ground,-352,-260)
@@ -2295,7 +2336,7 @@ function draw(ts){
 function animate(ts){
  if(view==='stage')showStage(ts)
  if(view==='book'||view==='reading')drawDialogue(ts)
- if(dirty||(motion||fxList.length)&&ts-painted>(tracks.length||bursts.length||vanishing.length?15:42)&&!$('#veil').classList.contains('open')){draw(Math.max(ts,performance.now()));painted=ts}
+ if(dirty||!panFrame&&(motion||fxList.length)&&ts-painted>(tracks.length||bursts.length||vanishing.length?15:42)&&!$('#veil').classList.contains('open')){draw(Math.max(ts,performance.now()));painted=ts}
  requestAnimationFrame(animate)
 }
 
@@ -2640,7 +2681,7 @@ function menu(){
  B('mirrorRoom','Behind the Ribbon · Mirror','ribbon','toBook')+B('story',published?esc(published.map.name):'The Garden That Forgot Spring','leaf',ended?'gold':'')+B('challenge','Echo dives · Two new twists','diamond')+B('newDream','Skirmish · New garden','moon')+B('editor',testing?'Back to editor':'Dream Cartographer','map')+'<div class="bookPair">'+B('book','Storybook','book','toBook')+B('stage','Sprite stage','ribbon')+'</div>'+
  '</div><div class="line">'+B('crew','Meet the crew','book')+B('badges','Keepsakes · '+Object.keys(cleared).length+'/8','diamond')+'</div>'+
  (!ended?'<div class="line">'+B('save','Save dive','save')+B('restore','Load save','undo','',!read('manual',null))+'</div>':'<div class="line">'+B('restore','Load save','undo','',!read('manual',null))+'</div>')+
- '<div class="line">'+B('settings','Settings','settings')+B('travel','Travel pass','save')+'</div><p style="font-size:12px;margin-bottom:0">v0.4 · '+(testing?'Playtest progress stays separate.':'Autosaves during play when browser storage is available. Save dive keeps a separate checkpoint. Travel pass exports a portable save.')+'</p>',ended)
+ '<div class="line">'+B('settings','Settings','settings')+B('travel','Travel pass','save')+'</div><p style="font-size:12px;margin-bottom:0">v0.4.1 · '+(testing?'Playtest progress stays separate.':'Autosaves during play when browser storage is available. Save dive keeps a separate checkpoint. Travel pass exports a portable save.')+'</p>',ended)
 }
 function newDream(){
  panel('dream','Skirmish','Another garden','<p>A fresh map, the same promise. Choose a forecast. You can edit the result in the Dream Cartographer.</p><div class="stack">'+B('random0','Dew · 2 foes, 16 turns','leaf')+B('random1','Frost · 3 foes, 12 turns','snow','gold')+B('random2','Blizzard · 4 foes, 9 turns','strike')+B('menu','Back to depot')+'</div>',S.phase!=='crew')
@@ -3786,32 +3827,48 @@ board.addEventListener('wheel',e=>{e.preventDefault();magnify(e.deltaY>0?.9:1.11
 function pt(e){let b=board.getBoundingClientRect();return [e.clientX-b.left,e.clientY-b.top]}
 board.onpointerdown=e=>{
  if(busy||e.button!==0||drag)return
- let [x,y]=pt(e);board.setPointerCapture(e.pointerId);stampStarted=false
- drag={x,y,pan:pan.slice(),moved:false,id:e.pointerId,tile:hitTile(x,y)}
- if(editing&&brush!=='pan'&&drag.tile>=0)stamp(drag.tile)
+ const [x,y]=pt(e)
+ board.setPointerCapture(e.pointerId);stampStarted=false
+ drag={x:e.clientX,y:e.clientY,id:e.pointerId,tile:hitTile(x,y),paint:editing&&brush!=='pan',threshold:e.pointerType==='touch'?5:4}
+ if(drag.paint&&drag.tile>=0)stamp(drag.tile)
+}
+function moveCamera(e){
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y
+ if(!drag.panning&&Math.hypot(dx,dy)<=drag.threshold)return
+ drag.panning=true
+ // Consume motion even at a limit so a reversal starts immediately.
+ drag.x=e.clientX;drag.y=e.clientY
+ const x=ox,y=oy,wasDirty=dirty
+ pan[0]+=dx;pan[1]+=dy;position()
+ dirty=wasDirty||x!==ox||y!==oy
 }
 board.onpointermove=e=>{
- const [x,y]=pt(e),p=hitTile(x,y)
  if(!drag){
- if(e.pointerType==='mouse'&&!busy&&!preview&&p!==focusTile){focusTile=p;inspect(p);dirty=true}
+ if(e.pointerType==='mouse'&&!busy&&!preview){
+ const p=hitTile(...pt(e))
+ if(p!==focusTile){focusTile=p;inspect(p);dirty=true}
+ }
  return
  }
  if(e.pointerId!==drag.id)return
- const dx=x-drag.x,dy=y-drag.y
- if(Math.hypot(dx,dy)>6)drag.moved=true
- if(drag.moved){
- if(editing&&brush!=='pan'){
+ if(!drag.paint){moveCamera(e);return}
+ const p=hitTile(...pt(e))
  if(p!==drag.tile&&p>=0&&['p','g','f','w','i','h','r','clear'].includes(brush)){stamp(p);drag.tile=p}
- }else{pan=[drag.pan[0]+dx,drag.pan[1]+dy];position()}
- }
 }
-board.onpointerleave=()=>{if(!drag&&!preview){focusTile=-1;inspect(-1);dirty=true}}
+board.onpointerleave=()=>{if(!drag&&!preview&&focusTile!==-1){focusTile=-1;inspect(-1);dirty=true}}
+function finishDrag(){
+ if(drag?.panning)dirty=true
+ drag=null;dropPanFrame();stampStarted=false
+}
 board.onpointerup=e=>{
  if(!drag||e.pointerId!==drag.id)return
- let {tile,moved}=drag;drag=null;stampStarted=false
- if(!moved&&!editing){if(tile<0)cancel();else selectTile(tile)}
+ if(!drag.paint)moveCamera(e)
+ const {tile,panning}=drag
+ finishDrag()
+ if(!panning&&!editing){if(tile<0)cancel();else selectTile(tile)}
 }
-board.onpointercancel=board.onlostpointercapture=()=>{drag=null;stampStarted=false}
+board.onpointercancel=board.onlostpointercapture=e=>{if(e.pointerId===drag?.id)finishDrag()}
+window.addEventListener('blur',finishDrag)
 document.addEventListener('keydown',e=>{
  if(view){
  if(view==='book'&&e.key==='Escape'){e.preventDefault();bookEscape();return}
